@@ -139,10 +139,42 @@ class Context:
             self.downloaded.append(dep.name)
 
 
+_dev_loaded = False
+
+
 def load_all():
     """載入所有指令模組(只有說明,執行時才載入真正做事的程式)。"""
     from . import media, pdf, speech  # noqa: F401
+    _load_dev()
     return REGISTRY
+
+
+def _load_dev():
+    """dev 資料夾(不公開的功能)裡有 commands.py 的,也載入它的指令;沒有 dev 就什麼都不做。
+    只載入 commands.py 和它用到的檔案,不載入 __init__.py(那裡會載入畫面)。"""
+    global _dev_loaded
+    if _dev_loaded:
+        return
+    _dev_loaded = True
+    import importlib
+    import types
+
+    from core import paths
+
+    if not paths.DEV_DIR.is_dir():
+        return
+    root = "naiz_dev_commands"
+    sys.modules.setdefault(root, types.ModuleType(root)).__path__ = []
+    for folder in sorted(paths.DEV_DIR.iterdir()):
+        if not (folder / "commands.py").is_file() or not folder.name.isidentifier():
+            continue
+        package = types.ModuleType(f"{root}.{folder.name}")
+        package.__path__ = [str(folder)]
+        sys.modules[package.__name__] = package
+        try:
+            importlib.import_module(f"{package.__name__}.commands")
+        except Exception as exc:            # dev 的指令壞掉不影響其他指令
+            print(f"dev\\{folder.name} 的指令載入失敗：{exc}", file=sys.stderr)
 
 
 def run(name, values, ctx=None):

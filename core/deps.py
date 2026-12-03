@@ -63,13 +63,18 @@ def human_size(num_bytes: int) -> str:
     return f"{size:.1f}TB"
 
 
+# 外部程式不接 Naiz Studio 的標準輸入:MCP 模式時標準輸入是和 AI 對話的管線,
+# 外部程式(例如 yt-dlp)接到它會一直等著讀,整個工具卡住
 def run(args, **kwargs):
     kwargs.setdefault("creationflags", NO_WINDOW)
+    if "input" not in kwargs:
+        kwargs.setdefault("stdin", subprocess.DEVNULL)
     return subprocess.run([str(a) for a in args], **kwargs)
 
 
 def popen(args, **kwargs):
     kwargs.setdefault("creationflags", NO_WINDOW)
+    kwargs.setdefault("stdin", subprocess.DEVNULL)
     return subprocess.Popen([str(a) for a in args], **kwargs)
 
 
