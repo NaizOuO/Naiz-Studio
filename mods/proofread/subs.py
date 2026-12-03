@@ -98,8 +98,11 @@ def ensure_gray(cues, speakers):
     return speakers
 
 
-def parse_srt(content):
-    """回傳 (字幕條, 說話者);「說話者 N:」開頭的字幕會分好說話者(顏色照順序),沒標的歸「灰色」。"""
+def parse_srt(content, name_colors=None):
+    """回傳 (字幕條, 說話者);「說話者 N:」開頭的字幕會分好說話者(顏色照順序),沒標的歸「灰色」。
+    name_colors:{名字: RGB},錄音轉逐字稿同名 TXT 裡「Naiz（藍色）：」讀出來的;沒有顏色標記的 SRT
+    (給 YouTube 用的)靠它認出改過的名字和原本的顏色。"""
+    name_colors = name_colors or {}
     cues = []
     lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     i = 0
@@ -146,6 +149,16 @@ def parse_srt(content):
             if name and label and label.group(1).strip() == name:
                 cue["text"] = cue["text"][label.end():]
             continue
+        label = _LABEL.match(cue["text"])
+        name = label.group(1).strip() if label else ""
+        if name in name_colors:
+            # 沒有顏色標記、句首是逐字稿 TXT 裡的名字:同一個名字是同一個人,顏色照 TXT
+            if name not in numbers:
+                numbers[name] = len(speakers)
+                speakers.append(new_speaker(speakers, tuple(name_colors[name]), f"{name}："))
+            cue["speaker"] = speakers[numbers[name]]["id"]
+            cue["text"] = cue["text"][label.end():]
+            continue
         match = _SPEAKER.match(cue["text"])
         if match:
             number = int(match.group(1))
@@ -190,12 +203,46 @@ def apply_live_colors(cues, marks):
     return speakers
 
 
+TRIM_LIMIT = 1.0     # 和下一句重疊不到這麼多秒:是即時字幕切句時多聽的那一小段,把結尾收到下一句開頭
+
+
+def trim_overlaps(cues):
+    """前後兩句重疊一點點時,前一句的結尾收到下一句的開頭(才不會疊在一起、整份平移時互相卡住)。
+    重疊很多的(另一個人插話)照留。回傳收掉幾句。"""
+    ordered = sorted(cues, key=lambda cue: cue["start"])
+    count = 0
+    for cue, following in zip(ordered, ordered[1:]):
+        overlap = cue["end"] - following["start"]
+        if 0 < overlap <= TRIM_LIMIT and following["start"] - cue["start"] >= MIN_LENGTH:
+            cue["end"] = following["start"]
+            count += 1
+    return count
+
+
+_TRANSCRIPT_NAME = re.compile(r"^(.{1,20})（([^（）]{1,4}色)）：$")
+
+
+def transcript_names(txt_content):
+    """錄音轉逐字稿的 TXT:段落開頭「Naiz（藍色）：」→ {名字: RGB}。"""
+    palette = dict(NAMED)
+    found = {}
+    for line in txt_content.replace("\r\n", "\n").split("\n"):
+        match = _TRANSCRIPT_NAME.match(line.strip())
+        if match and match.group(2) in palette:
+            found.setdefault(match.group(1).strip(), palette[match.group(2)])
+    return found
+
+
 def load(path):
-    """讀字幕檔;回傳 (字幕條, 說話者, 說明)。即時字幕有同名 TXT 時帶入顏色。"""
+    """讀字幕檔;回傳 (字幕條, 說話者, 說明)。即時字幕、錄音轉逐字稿有同名 TXT 時帶入顏色和名字。"""
     path = Path(path)
-    cues, speakers = parse_srt(read_text(path))
-    note = ""
     txt = path.with_suffix(".txt")
+    try:
+        names = transcript_names(read_text(txt)) if txt.is_file() else {}
+    except OSError:
+        names = {}
+    cues, speakers = parse_srt(read_text(path), names)
+    note = "，名字和顏色照逐字稿" if names and any(s["label"][:-1] in names for s in speakers) else ""
     plain = len(speakers) == 1 and tuple(speakers[0]["color"]) == GRAY[1]
     if plain and txt.is_file():
         for cue in cues:
@@ -207,6 +254,9 @@ def load(path):
         speakers = ensure_gray(cues, found)
         if found:
             note = "，顏色照即時字幕紀錄"
+    trimmed = trim_overlaps(cues)
+    if trimmed:
+        note += f"，{trimmed} 句和下一句重疊一點點，已把結尾收到下一句開頭"
     return cues, speakers, note
 
 
