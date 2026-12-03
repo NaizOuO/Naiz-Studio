@@ -82,15 +82,17 @@ MODEL_LABELS = dict(MODEL_OPTIONS)
 MODEL_NOTES = {
     "base": "檔案最小、速度最快，但錯字較多，適合先大概看內容",
     "turbo": "準確又快，大多數情況選這個",
-    "large": "錯字最少，但速度約慢 3 倍、檔案約 3GB",
+    "large": "錯字最少，但速度約慢 3 倍、檔案約 1.1GB",
 }
 MODELS = {
     "base": _model("base", "ggml-base.bin", "約 141 MB",
                    "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"),
     "turbo": _model("turbo", "ggml-large-v3-turbo-q5_0.bin", "約 547 MB",
                     "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),
-    "large": _model("large", "ggml-large-v3.bin", "約 2.9 GB",
-                    "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2"),
+    # v1.23.3 改用官方的 q5_0 版:實測錯字率和原版(f16,2.9 GB)差不多,顯示卡記憶體少用約 2 GB,
+    # 原版在多人通話素材上還會一直重複同一句(testfile/tests/large_quant_test.py)
+    "large": _model("large", "ggml-large-v3-q5_0.bin", "約 1.1 GB",
+                    "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1"),
 }
 # 每個模型計算「每個字時間」用的設定名稱(輕量、中文(台灣)的模型檔在即時字幕那邊定義,一樣用 whisper.cpp)
 MODEL_DTW = {"base": "base", "small": "small", "turbo": "large.v3.turbo", "large": "large.v3", "breeze": "large.v2"}
@@ -385,19 +387,60 @@ def speaker_name(number, names=None, script="tw"):
     return name or f"{'说话者' if script == 'cn' else '說話者'} {number}"
 
 
-def cues_to_srt(cues, names=None, colors=True, script="tw") -> str:
-    """字幕條轉成 SRT(說話者要先用 number_speakers 編好號)。有說話者時句子前面加「說話者 1：」(或改過的名字);
-    colors 時整句用 <font color> 標上那個人的顏色(大部分播放器、字幕校對看得到)。"""
+def trim_long(cues):
+    """字很少、時間卻很長的句子(前面是靜音、音樂,辨識把那段也算進來):開始時間往後收,只留念完這些字的時間,
+    字幕才不會一直掛在畫面上。回傳新的字幕條。"""
+    out = []
+    for cue in cues:
+        length = len(re.sub(r"\s", "", cue["text"]))
+        limit = 2.0 + length * 0.6
+        if cue["end"] - cue["start"] > limit:
+            cue = dict(cue, start=round(cue["end"] - limit, 3))
+        out.append(cue)
+    return out
+
+
+def cues_to_srt(cues, names=None, colors=False, script="tw", label=True) -> str:
+    """字幕條轉成 SRT(說話者要先用 number_speakers 編好號)。label 時有說話者的句子前面加「說話者 1：」(或改過的名字)。
+    colors 時整句用 <font color> 標上那個人的顏色(播放器、剪輯軟體、字幕校對看得到);預設不加:
+    YouTube 不認得這個標記,會整串顯示出來(YouTube 要彩色字幕用 cues_to_srv3)。"""
     blocks = []
-    for number, cue in enumerate(cues, start=1):
+    for number, cue in enumerate(trim_long(cues), start=1):
         text = cue["text"]
         speaker = cue.get("speaker")
         if speaker is not None:
-            text = f"{speaker_name(speaker, names, script)}：{text}"
+            if label:
+                text = f"{speaker_name(speaker, names, script)}：{text}"
             if colors:
                 text = '<font color="#{:02x}{:02x}{:02x}">{}</font>'.format(*speaker_color(speaker)[1], text)
         blocks.append(f"{number}\n{_srt_time(cue['start'])} --> {_srt_time(cue['end'])}\n{text}")
     return "\n\n".join(blocks) + "\n" if blocks else ""
+
+
+def cues_to_srv3(cues, names=None, script="tw", label=True) -> str:
+    """YouTube 自己的字幕格式(srv3):每個說話者一個顏色,上傳到 YouTube 就是彩色字幕。"""
+    from xml.sax.saxutils import escape
+
+    pens, head, body = {}, [], []
+    for cue in trim_long(cues):
+        speaker = cue.get("speaker")
+        text = cue["text"]
+        if speaker is not None:
+            if label:
+                text = f"{speaker_name(speaker, names, script)}：{text}"
+            if speaker not in pens:
+                pens[speaker] = len(pens) + 1
+                head.append('<pen id="{}" fc="#{:02X}{:02X}{:02X}" fo="254"/>'.format(
+                    pens[speaker], *speaker_color(speaker)[1]))
+        start = int(round(cue["start"] * 1000))
+        length = max(1, int(round(cue["end"] * 1000)) - start)
+        pen = pens.get(speaker)
+        inner = f'<s p="{pen}">{escape(text)}</s>' if pen else f"<s>{escape(text)}</s>"
+        body.append(f'<p t="{start}" d="{length}" wp="0" ws="0">{inner}</p>')
+    return ('<?xml version="1.0" encoding="utf-8"?>\n<timedtext format="3">\n<head>\n'
+            + "".join(line + "\n" for line in head)
+            + '<wp id="0" ap="7" ah="50" av="95"/>\n<ws id="0" ju="2"/>\n</head>\n<body>\n'
+            + "\n".join(body) + "\n</body>\n</timedtext>\n")
 
 
 def cues_to_text(cues, names=None, script="tw") -> str:

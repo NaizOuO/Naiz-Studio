@@ -100,6 +100,8 @@ class TranscriptPage(Page):
         self.btn_fix = Button("編輯規則", filled=False, size=13)
         self.names_dialog = NamesDialog(lambda: self.screen, accent)
         self.refine_toggle = Toggle(False, accent=accent)      # 更精確:轉完在背後再分析一次(精修)
+        self.label_toggle = Toggle(True, accent=accent)        # 字幕句首標說話者(「說話者 1：」)
+        self.color_toggle = Toggle(False, accent=accent)       # 字幕加說話者的顏色(另存 YouTube 彩色字幕)
 
     # ------------------------------------------------------------ 資料
 
@@ -196,21 +198,40 @@ class TranscriptPage(Page):
                 item.status = "error"
 
     def _write(self, item):
-        """寫出(或改名字後重新寫出)這份逐字稿。"""
+        """寫出(或改名字後重新寫出)這份逐字稿。說話者的標示和顏色照現在的設定。"""
         folder = output_dir()
         files = []
+        has_speakers = bool(item.speakers)
+        label, colors = self.label_toggle.value, self.color_toggle.value and has_speakers
         if item.output in ("both", "srt"):
             files.append(folder / f"{item.base}.srt")
-            files[-1].write_text(transcribe.cues_to_srt(item.cues, item.names, script=item.script), encoding="utf-8")
+            files[-1].write_text(transcribe.cues_to_srt(item.cues, item.names, colors=colors, script=item.script,
+                                                        label=label), encoding="utf-8")
+            if colors:          # SRT 的顏色標記 YouTube 不認得:另存 YouTube 自己的彩色字幕
+                files.append(folder / f"{item.base}.srv3")
+                files[-1].write_text(transcribe.cues_to_srv3(item.cues, item.names, item.script, label),
+                                     encoding="utf-8")
+            elif (folder / f"{item.base}.srv3").exists():
+                (folder / f"{item.base}.srv3").unlink()     # 關掉顏色後重新寫出:拿掉之前寫的彩色字幕
         if item.output in ("both", "txt"):
             files.append(folder / f"{item.base}.txt")
             files[-1].write_text(transcribe.cues_to_text(item.cues, item.names, item.script), encoding="utf-8")
         item.files = files
-        item.message = "已儲存 " + "、".join(f.suffix[1:].upper() for f in files)
+        item.message = "已儲存 " + "、".join("YouTube 彩色字幕" if f.suffix == ".srv3" else f.suffix[1:].upper()
+                                          for f in files)
         if item.speakers:
             item.message += f"，{len(item.speakers)} 位說話者"
         if item.fixed:
             item.message += f"，修正 {item.fixed} 處錯字"
+
+    def _rewrite_done(self):
+        """改了說話者標示、顏色:已經轉好的逐字稿照新設定重新寫出(不用重轉)。"""
+        for item in self.items:
+            if item.status == "done" and item.cues and item.speakers:
+                try:
+                    self._write(item)
+                except OSError as exc:
+                    self.notice = f"無法重新寫出逐字稿：{exc}"
 
     def _rename(self, item):
         def save(names):
@@ -383,6 +404,22 @@ class TranscriptPage(Page):
             draw_text(screen, widgets.clip_text(notes[control.value], 12, inner), (x, y), 12, theme.TEXT_FAINT)
             y += 26
 
+        # 區分說話者時:字幕要不要標說話者、要不要加顏色(和字幕校對的輸出一樣)
+        if self.speakers.value != "off":
+            for title, toggle, note in (
+                    ("標示說話者", self.label_toggle,
+                     "字幕每句前面加「說話者 1：」" if self.label_toggle.value else "字幕不加說話者，只有句子"),
+                    ("說話者顏色", self.color_toggle,
+                     "另存 YouTube 彩色字幕（.srv3，上傳 YouTube 用這個）；SRT 也加顏色，給播放器、剪輯軟體用"
+                     if self.color_toggle.value else "字幕不加顏色，SRT 可以直接上傳 YouTube")):
+                draw_text(screen, title, (x, y + 3), 14, theme.TEXT)
+                toggle.draw(screen, (right - 60, y + 2), mouse_pos)
+                y += 34
+                for line in widgets.wrap_text(note, 12, inner, max_lines=2):
+                    draw_text(screen, line, (x, y), 12, theme.TEXT_FAINT)
+                    y += 18
+                y += 10
+
         # 更精確(精修):轉完再仔細聽一次,修正同音錯字
         allowed = self._refine_allowed()
         draw_text(screen, "更精確", (x, y + 3), 14, theme.TEXT_FAINT if locked or not allowed else theme.TEXT)
@@ -487,6 +524,11 @@ class TranscriptPage(Page):
         in_settings = self.settings_area.collidepoint(mouse_pos)
         if in_settings and not self.running and self._refine_allowed() and self.refine_toggle.clicked(mouse_pos, True):
             return
+        if in_settings and self.speakers.value != "off":
+            for toggle in (self.label_toggle, self.color_toggle):
+                if toggle.clicked(mouse_pos, True):
+                    self._rewrite_done()
+                    return
         if in_settings and self.fix_toggle.clicked(mouse_pos, True):
             self.fix_dialog.data["enabled"] = self.fix_toggle.value
             corrections.save(self.fix_dialog.data)

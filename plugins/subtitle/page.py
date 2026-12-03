@@ -622,6 +622,15 @@ class SubtitlePage(Page):
         text = [f"Naiz Studio 即時字幕 {stamp}", ""]
         srt = []
         number = 0
+        cues = [line for line in lines if not line.notice]
+        # 結尾:至少 0.5 秒;和下一句重疊一點點(切句時往前多聽的那 0.4 秒)就收到下一句開頭,剪輯、校對時才不會疊在一起。
+        # 重疊很多的是另一個人插話,照留
+        ends = {}
+        for line, following in zip(cues, cues[1:] + [None]):
+            end = max(line.end, line.start + 0.5)
+            if following is not None and 0 < end - following.start <= 1.0 and following.start - line.start >= 0.3:
+                end = following.start
+            ends[id(line)] = end
         for line in lines:
             if line.notice:                     # 變更設定的說明:只寫進 txt(srt 常直接丟進剪輯軟體,不放)
                 text.append(f"[{_clock(line.start)}] ── {line.original}")
@@ -635,7 +644,7 @@ class SubtitlePage(Page):
             if translated:
                 text.append(f"        {translated}")
             body = "\n".join(part for part in (translated, original) if part)
-            srt.append(f"{number}\n{_srt_time(line.start)} --> {_srt_time(max(line.end, line.start + 0.5))}\n{body}\n")
+            srt.append(f"{number}\n{_srt_time(line.start)} --> {_srt_time(ends[id(line)])}\n{body}\n")
         try:
             folder = output_dir()
             folder.mkdir(parents=True, exist_ok=True)

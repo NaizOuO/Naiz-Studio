@@ -373,8 +373,9 @@ class QwenServer:
     回答的開頭固定先寫好「language Chinese<asr_text>」(指定中文:不指定時偶爾把國語寫成粵語)。
     沒有分段時間和每個字的時間:整段當一段。"""
 
-    def __init__(self, model_key="qwen3"):
+    def __init__(self, model_key="qwen3", context=4096):
         self.model_key = model_key
+        self.context = context          # 一次最多幾個 token(聲音每秒約 12.5 個);越大顯示卡記憶體用越多
         self.port = None
         self.proc = None
         self._lock = threading.Lock()
@@ -401,7 +402,7 @@ class QwenServer:
             raise RuntimeError("「中文（通話）」辨識模型還沒下載完整，請重新下載")
         self.port = _free_port()
         args = [exe, "-m", model, "--mmproj", model.with_name(QWEN_MMPROJ), "--host", "127.0.0.1",
-                "--port", self.port, "-c", 4096, "-np", 1, "--no-webui"]
+                "--port", self.port, "-c", self.context, "-np", 1, "--no-webui"]
         self.proc = deps.popen([str(a) for a in args], cwd=paths.MODELS_DIR,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         transcribe._active.add(self.proc)          # 關閉 Naiz Studio 時一併結束

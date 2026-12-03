@@ -26,6 +26,9 @@ PAD = 0.25                  # 聲音前後多留幾秒(不超過前後字幕)
 MARGIN = 6.0                # 換掉後的總分要比原本好這麼多才換(用有人工字幕的素材校準,見 testfile/tests/refine_eval.py)
 LONGEST_SPAN = 3            # 一處最多換幾個字
 WINDOW = 13.0               # 連同前後字幕一起聽,最長幾秒(Qwen3-ASR 一次最多 15 秒)
+LONGEST = 30.0              # 這麼長的一句不修(聲音太長,模型一次聽不完;也放不進下面的 CONTEXT)
+CONTEXT = 1024              # 精修用的 Qwen3-ASR 一次最多幾個 token:最長 30 秒的聲音約 400 個加上文字,
+                            # 4096 用不到,改小省下約 330 MB 顯示卡記憶體
 JOIN_GAP = 1.5              # 前後字幕停頓不超過這麼久才一起聽(停很久的多半是另一段話)
 TOP = 20                    # 每次看前幾名的機率
 _DROP = re.compile(r"[\W_]+")
@@ -180,12 +183,29 @@ def _window(cues, index):
     return chosen, own
 
 
+def _reader(audio, rate):
+    """read(開始秒, 結束秒) → 那一段 16 位元 PCM。audio 是整段 PCM(bytes),或 wav 檔的路徑(用到哪段讀哪段,
+    不用把整個檔案讀進記憶體)。"""
+    if isinstance(audio, (bytes, bytearray)):
+        return lambda start, end: audio[int(start * rate) * 2:int(end * rate) * 2], (lambda: None)
+    source = wave.open(str(audio), "rb")
+    frames = source.getnframes()
+
+    def read(start, end):
+        first = max(0, min(frames, int(start * rate)))
+        source.setpos(first)
+        return source.readframes(max(0, min(frames, int(end * rate)) - first))
+
+    return read, source.close
+
+
 def refine(cues, audio, rate=16000, script="tw", server=None, progress=None, cancel=None, log=None):
-    """cues:初版字幕條;audio:整個檔案 16 位元單聲道 PCM。回傳修好的字幕條(新的 dict,時間不動)。
+    """cues:初版字幕條;audio:整個檔案 16 位元單聲道 PCM,或 wav 檔的路徑。回傳修好的字幕條(新的 dict,時間不動)。
     log(字幕條, 原本, 換成, 原本分數, 換掉後分數, 有沒有換) 給實驗記錄每一處。"""
+    read, close = _reader(audio, rate)
     own_server = server is None
     if own_server:
-        server = asr.QwenServer()
+        server = asr.QwenServer(context=CONTEXT)
         server.start(cancel=cancel)
     scorer = Scorer(server)
     out = []
@@ -199,7 +219,7 @@ def refine(cues, audio, rate=16000, script="tw", server=None, progress=None, can
             text = cue["text"]
             plain = _plain(text)
             # 轉簡體後字數變了(少數詞會這樣):位置對不回原本的句子,不修
-            if len(plain) < 2 or len(plain) != len(_DROP.sub("", text)):
+            if len(plain) < 2 or len(plain) != len(_DROP.sub("", text)) or cue["end"] - cue["start"] > LONGEST:
                 out.append(dict(cue))
                 continue
             group, own = _window(cues, index)
@@ -211,7 +231,7 @@ def refine(cues, audio, rate=16000, script="tw", server=None, progress=None, can
             after = cues[last + 1]["start"] if last + 1 < len(cues) else group[-1]["end"] + PAD
             start = max(group[0]["start"] - PAD, before)
             end = min(group[-1]["end"] + PAD, max(after, group[-1]["end"]))
-            pcm = audio[int(start * rate) * 2:int(end * rate) * 2]
+            pcm = read(start, end)
             heard, _, _ = server.transcribe(pcm, "zh")
             # 只修這一條裡面、Whisper 沒把握的字(前後兩條是給模型聽前後文用的,它們輪到自己時再修)
             sure = cue.get("sure")
@@ -238,6 +258,7 @@ def refine(cues, audio, rate=16000, script="tw", server=None, progress=None, can
                     new_text = _apply(new_text, a1, a2, span, script)
             out.append(dict(cue, text=new_text))
     finally:
+        close()
         if own_server:
             server.stop()
     return out
@@ -250,7 +271,7 @@ def refine_file(script="tw"):
         report(None, "精修：載入模型")
         with wave.open(str(wav), "rb") as source:
             rate = source.getframerate()
-            audio = source.readframes(source.getnframes())
-        return refine(cues, audio, rate, script, progress=lambda r: report(r, "精修"), cancel=cancel)
+        # 不把整個聲音檔讀進記憶體(1 小時約 115 MB):每一句用到時才讀那一段
+        return refine(cues, wav, rate, script, progress=lambda r: report(r, "精修"), cancel=cancel)
 
     return run
