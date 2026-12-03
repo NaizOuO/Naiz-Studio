@@ -24,6 +24,9 @@ HANDLE_PX = 8
 TERMINAL_PX = 7             # 選取工具按在元件接點附近多少像素內,直接拉出導線
 AUTOSAVE_DELAY = 1.0
 RESISTOR_STYLES = [("zigzag", "鋸齒(美式)"), ("box", "方框(歐式)")]
+NAME_STYLES = [("auto", "自動"), ("italic", "斜體"), ("upright", "正體")]
+NAME_NOTES = {"auto": "有上下標的名稱才用斜體(R_1 斜體，5k 正體)", "italic": "名稱的英文一律斜體",
+              "upright": "名稱一律正體，下標也是"}
 RESOLUTIONS = [(100, "一般"), (200, "高"), (300, "超高")]     # 每單位(兩格)幾個像素
 ALIGNS = [("left", "靠左"), ("hcenter", "置中"), ("right", "靠右"), ("hspread", "↔ 等距"),
           ("top", "靠上"), ("vcenter", "置中"), ("bottom", "靠下"), ("vspread", "↕ 等距")]
@@ -93,6 +96,7 @@ class CircuitPage(Page):
 
         self.style = ChoiceGrid([(key, draw.STYLES[key]["name"]) for key in draw.STYLE_ORDER], 2, accent=accent)
         self.resistor = SegmentedControl(RESISTOR_STYLES, accent=accent)
+        self.name_style = SegmentedControl(NAME_STYLES, accent=accent)
         self.resolution = SegmentedControl(RESOLUTIONS, index=1, accent=accent)
         self.text_scale = Slider(70, 160, 100, step=5, accent=accent)     # 字級(%)
         self.line_scale = Slider(50, 200, 100, step=10, accent=accent)    # 線寬(%)
@@ -169,7 +173,8 @@ class CircuitPage(Page):
         for slider, key in ((self.text_scale, "text_scale"), (self.line_scale, "line_scale")):
             if isinstance(settings.get(key), (int, float)):
                 slider.value = max(slider.min, min(slider.max, int(settings[key])))
-        for control, key in ((self.style, "style"), (self.resistor, "resistor"), (self.resolution, "resolution")):
+        for control, key in ((self.style, "style"), (self.resistor, "resistor"), (self.resolution, "resolution"),
+                             (self.name_style, "name_style")):
             keys = [k for k, _ in control.options]
             if settings.get(key) in keys:
                 control.index = keys.index(settings[key])
@@ -178,11 +183,11 @@ class CircuitPage(Page):
     def settings(self):
         return dict(style=self.style.value, resistor=self.resistor.value, caption=self.caption.text,
                     resolution=self.resolution.value, text_scale=self.text_scale.value,
-                    line_scale=self.line_scale.value)
+                    line_scale=self.line_scale.value, name_style=self.name_style.value)
 
     def apply_look(self):
         """字級、線寬交給 model(畫圖、產生程式碼都照這個)。"""
-        model.set_look(self.text_scale.value / 100, self.line_scale.value / 100)
+        model.set_look(self.text_scale.value / 100, self.line_scale.value / 100, self.name_style.value)
 
     def _load_defaults(self):
         """「設為預設」存的風格、字級、線寬;新的空白圖用它,全書就能一致。"""
@@ -861,6 +866,11 @@ class CircuitPage(Page):
         if self.resolution.clicked(pos, True):
             self._touch()
             return True
+        if self.name_style.clicked(pos, True):
+            self.apply_look()
+            self.version += 1
+            self._touch()
+            return True
         if self.style.clicked(pos, True) or self.resistor.clicked(pos, True):
             self.version += 1
             self._touch()
@@ -1413,7 +1423,7 @@ class CircuitPage(Page):
     def _draw_split(self, rect, moving, elements):
         """拖曳中:不動的元件整張畫一次(拖曳結束前都重用),被拖的元件只畫它們所在的一小塊。"""
         key = (id(self.drag), self.scale, self.origin, self.canvas.size, self.style.value, self.resistor.value,
-               model.TEXT_SCALE, model.LINE_SCALE)
+               model.TEXT_SCALE, model.LINE_SCALE, model.NAME_STYLE)
         if not self._static or self._static[0] != key:
             still = [el for i, el in enumerate(self.elements) if i not in moving]
             # 交點:和被拖的元件無關的先畫在這層;碰到被拖元件的交點每次在小塊裡重畫
@@ -1659,6 +1669,12 @@ class CircuitPage(Page):
         y += 22
         self.resistor.draw(screen, pygame.Rect(x, y, width, 32), mouse_pos)
         y += 42
+        draw_text(screen, "名稱字體", (x, y), 13, theme.TEXT_DIM)
+        y += 22
+        self.name_style.draw(screen, pygame.Rect(x, y, width, 32), mouse_pos)
+        y += 38
+        draw_text(screen, NAME_NOTES[self.name_style.value], (x, y), 12, theme.TEXT_FAINT)
+        y += 24
         y = self._slider_row("字級", self.text_scale, x, y, width, mouse_pos)
         y = self._slider_row("線寬", self.line_scale, x, y, width, mouse_pos)
         self.btn_default.draw(screen, pygame.Rect(x, y, 84, 26), mouse_pos)

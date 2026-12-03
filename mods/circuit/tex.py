@@ -273,6 +273,34 @@ def plain_symbols(text):
     return re.sub(r"\\([A-Za-z]+)", lambda m: GREEK.get(m.group(1), SYMBOLS.get(m.group(1), m.group(0))), text)
 
 
+NAME_STYLES = ("auto", "italic", "upright")
+
+
+def is_cjk(ch):
+    return ord(ch) >= 0x2E80
+
+
+def name_text(text, style):
+    """名稱的字體:auto 有上下標才斜體(R_1 斜體、5k 正體);italic 英文一律斜體;upright 一律正體(下標也正體)。
+    做法是把沒寫 $ 的名稱改寫成明確的寫法,畫圖、SVG、產生的程式碼就都一樣。"""
+    if style == "auto" or not text or "$" in text.replace("\\$", ""):
+        return text
+    rows = lines(text)
+    if len(rows) > 1:
+        return " \\\\ ".join(name_text(row, style) for row in rows)
+    out = []
+    for token in re.split(r"(\s+)", text):
+        if not token or token.isspace() or any(is_cjk(ch) for ch in token):
+            out.append(token)
+        elif style == "italic" and re.search(r"[A-Za-z]", plain_symbols(token)):
+            out.append("$" + token + "$")
+        elif style == "upright" and is_math(token):
+            out.append("$\\mathrm{" + token + "}$")
+        else:
+            out.append(token)
+    return "".join(out)
+
+
 def segments(text):
     """標籤拆成 [(是不是數學式, 內容)]。有 $ 時照 $ 分段;沒有的話,含上下標的字自動當數學式。"""
     if "$" in text.replace("\\$", ""):

@@ -320,7 +320,7 @@ def _call(el):
     if shape in ("span", "box", "loop"):
         args = [_point(el["a"]), _point(el["b"])]
         if label:
-            args.append(f"label={_text_literal(label)}")
+            args.append(f"label={_text_literal(model.name_of(el))}")
         if kind == "loop":
             if el.get("square"):
                 args.append(f"square={_num(el['square'])}")
@@ -341,7 +341,7 @@ def _call(el):
         if el.get("mirror"):
             args.append("mirror=True")
     if label:
-        args.append(f"label={_text_literal(label)}")
+        args.append(f"label={_text_literal(model.name_of(el))}")
     if value:
         args.append(f"value={_text_literal(value)}")
     if flip:

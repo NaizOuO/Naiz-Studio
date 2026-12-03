@@ -15,7 +15,7 @@ import copy
 import json
 import math
 
-from . import parts
+from . import parts, tex
 
 BASE_LABEL_SIZE = 0.26  # 名稱、數值的字高(字級倍數 1 時)
 LABEL_GAP = 0.1         # 標籤離元件本體的距離
@@ -27,10 +27,23 @@ def label_size():
     return BASE_LABEL_SIZE * TEXT_SCALE
 
 
-def set_look(text_scale=1.0, line_scale=1.0):
-    """設定字級、線寬倍數(畫圖、產生程式碼、點選標籤都照這個)。"""
-    global TEXT_SCALE, LINE_SCALE
+NAME_STYLE = "auto"         # 名稱的字體:auto(有上下標才斜體)、italic、upright
+
+
+def set_look(text_scale=1.0, line_scale=1.0, name_style=None):
+    """設定字級、線寬倍數與名稱字體(畫圖、產生程式碼、點選標籤都照這個)。"""
+    global TEXT_SCALE, LINE_SCALE, NAME_STYLE
     TEXT_SCALE, LINE_SCALE = float(text_scale), float(line_scale)
+    if name_style in tex.NAME_STYLES:
+        NAME_STYLE = name_style
+
+
+def name_of(el):
+    """畫出來的名稱(照名稱字體的設定改寫);文字、方塊、虛線框裡的字不算名稱。"""
+    text = el.get("label", "")
+    if el.get("kind") in ("text", "block", "frame"):
+        return text
+    return tex.name_text(text, NAME_STYLE)
 FILE_VERSION = 2
 
 
@@ -201,7 +214,7 @@ def _raw_geometry(el, resistor_style):
         return dict(shapes=[("L", [tuple(p) for p in el["pts"]])] if len(el["pts"]) > 1 else [], labels=[],
                     terminals=[tuple(el["pts"][0]), tuple(el["pts"][-1])] if el["pts"] else [])
     part = parts.PARTS[el["kind"]]
-    name, value = el.get("label", ""), el.get("value", "")
+    name, value = name_of(el), el.get("value", "")
     if kind == "text":
         return dict(shapes=[], labels=[(tuple(el["at"]), name, "center", "center", "label")], terminals=[])
     if kind == "multi":
