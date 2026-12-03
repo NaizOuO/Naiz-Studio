@@ -167,6 +167,51 @@ def _wait_exit(pid, timeout):
     return True
 
 
+def _users(exe):
+    """還在執行 exe 這個檔案的程式(pid 清單):例如 Claude 等 AI 工具透過 MCP 開的 Naiz Studio。"""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    import os
+
+    kernel = ctypes.windll.kernel32
+    psapi = ctypes.windll.psapi
+    ids = (ctypes.c_ulong * 4096)()
+    size = ctypes.c_ulong()
+    if not psapi.EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(size)):
+        return []
+    wanted = os.path.normcase(str(Path(exe).resolve()))
+    found = []
+    for pid in ids[:size.value // ctypes.sizeof(ctypes.c_ulong)]:
+        if not pid or pid == os.getpid():
+            continue
+        handle = kernel.OpenProcess(0x1000, False, pid)             # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            continue
+        try:
+            buffer = ctypes.create_unicode_buffer(1024)
+            length = ctypes.c_ulong(1024)
+            if kernel.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(length)) \
+                    and os.path.normcase(buffer.value) == wanted:
+                found.append(pid)
+        finally:
+            kernel.CloseHandle(handle)
+    return found
+
+
+def _end(pids):
+    import ctypes
+
+    kernel = ctypes.windll.kernel32
+    for pid in pids:
+        handle = kernel.OpenProcess(0x0001, False, pid)             # PROCESS_TERMINATE
+        if handle:
+            kernel.TerminateProcess(handle, 1)
+            kernel.CloseHandle(handle)
+    for pid in pids:
+        _wait_exit(pid, 10)
+
+
 def _finishing(folder):
     try:
         return _process_alive(int((Path(folder) / "update" / MARKER).read_text()))
@@ -423,12 +468,17 @@ def _retry(action, timeout):
             time.sleep(0.3)
 
 
-def finish(staged, target, pid, relaunch, wait=SWAP_WAIT, launch=_launch, alert=None):
+USERS_WAIT = 5          # 舊程式關掉後,其他用同一個 exe 的程式(字幕視窗等)自己關掉最多等這麼久
+
+
+def finish(staged, target, pid, relaunch, wait=SWAP_WAIT, launch=_launch, alert=None, ask=None, users=_users,
+           end=_end):
     """把 target(安裝的資料夾)換成 staged(update/new)裡的新版:
     1. 舊程式還在關的時候,先複製成 _internal.new、exe.new(最花時間的一步,舊版完全沒動到)
     2. 等舊程式結束,用改名換上:_internal → _internal.old、_internal.new → _internal,exe 也一樣;換到一半失敗就改回去
     3. 其他隨附檔案(圖示、說明、授權)直接覆蓋,清掉 .old;relaunch 時打開新版
-    失敗時程式維持舊版,用 alert 告知。回傳 True/False。"""
+    換之前還有別的程式在用這個 exe(Claude 等 AI 工具透過 MCP 開的 Naiz Studio)時,用 ask 問要不要結束它們;
+    它們開著時 _internal 換不掉。失敗時程式維持舊版,用 alert 告知。回傳 True/False。"""
     import os
 
     staged, target = Path(staged), Path(target)
@@ -449,6 +499,17 @@ def finish(staged, target, pid, relaunch, wait=SWAP_WAIT, launch=_launch, alert=
         shutil.copyfile(staged / exe.name, new_exe)
         if not _wait_exit(pid, wait + 30):
             raise RuntimeError("舊的程式一直沒有關閉")
+        deadline = time.monotonic() + USERS_WAIT
+        others = users(exe)
+        while others and time.monotonic() < deadline:
+            time.sleep(0.3)
+            others = users(exe)
+        if others:
+            question = (f"還有 {len(others)} 個 Naiz Studio 在背景執行，通常是 Claude 等 AI 工具透過 MCP 開的，"
+                        "它們開著時沒辦法更新。\n\n要結束它們並更新嗎？結束後，那些 AI 工具要重新開啟才能再用 Naiz Studio。")
+            if ask is None or not ask(question):
+                raise RuntimeError("還有其他 Naiz Studio 在執行(例如 AI 工具透過 MCP 開的)，請先關閉它們")
+            end(others)
         shutil.rmtree(old_contents, ignore_errors=True)
         if old_contents.exists():
             raise RuntimeError(f"{old_contents.name} 刪不掉")
@@ -518,5 +579,13 @@ def finish_main(argv):
         except Exception:
             pass
 
+    def ask(text):
+        try:
+            import ctypes
+
+            return ctypes.windll.user32.MessageBoxW(0, text, "Naiz Studio 更新", 0x24) == 6      # 是／否、問號;6 是「是」
+        except Exception:
+            return False
+
     target, pid, relaunch = Path(argv[0]), int(argv[1]), argv[2] == "1"
-    return finish(Path(sys.executable).resolve().parent, target, pid, relaunch, alert=alert)
+    return finish(Path(sys.executable).resolve().parent, target, pid, relaunch, alert=alert, ask=ask)
